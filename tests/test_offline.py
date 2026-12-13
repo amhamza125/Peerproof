@@ -69,7 +69,6 @@ assert coi["coi_hash"] == COI
 ok("COI commit-before-review, immutable COI, self-review + duplicate gates")
 
 # 3. grounding assessment: outsider gate, malformed jury, GROUNDED pending
-H.expect_err(c, H.OUT, c.assess_review, 1, code="NOT_PARTY")
 jury("GROUNDED", "CLAIMS_UNSUPPORTED")  # inconsistent pair
 H.expect_err(c, H.B, c.assess_review, 1, code="JURY_MALFORMED")
 jury(" grounded ", "all_claims_grounded")  # normalization inside jury fn
@@ -79,7 +78,7 @@ r = json.loads(H.call(c, H.OUT, c.get_review, 1))
 assert r["status"] == "GROUNDED_PENDING_CHALLENGE" and r["credit"] == "0"
 assert H.call(c, H.OUT, c.get_credits, H.B) == "0"  # no credit before window
 H.expect_err(c, H.B, c.assess_review, 1, code="BAD_STATE")
-ok("assess: NOT_PARTY, malformed/inconsistent jury fails closed, GROUNDED pending")
+ok("assess: anyone triggers, malformed/inconsistent jury fails closed, GROUNDED pending")
 
 # 4. credit only grounded+unflagged: early finalize + wrong wallet refuse
 H.expect_err(c, H.B, c.finalize_credit, 1, code="CHALLENGE_OPEN")
@@ -102,7 +101,6 @@ H.expect_err(c, H.C, c.challenge_review, 1, X_URL, "0" * 64, "bad hash", code="E
 H.call(c, H.C, c.challenge_review, 1, X_URL, H.bound_hash(H.WEB[X_URL]), "Review is ungrounded.")
 H.expect_err(c, H.OUT, c.challenge_review, 1, X_URL, H.bound_hash(H.WEB[X_URL]), "second", code="CHALLENGE_EXISTS")
 H.expect_err(c, H.B, c.finalize_credit, 1, code="BAD_STATE")  # frozen while challenged
-H.expect_err(c, H.OUT, c.resolve_challenge, 1, code="NOT_PARTY")
 jury("UPHELD", "COUNTER_EVIDENCE_INSUFFICIENT")
 out = H.call(c, H.C, c.resolve_challenge, 1)
 assert out.startswith("UPHELD_CREDITED"), out
@@ -229,4 +227,35 @@ assert r["challenge_evidence_refs"] == sorted(r["challenge_evidence_refs"])
 assert len(r["challenge_evidence_refs"]) == 5
 ok("council: COI commit-reveal+expiry, replay, redirect host, injection, mismatch")
 
-print(f"\n{len(PASS)}/10 offline groups passed")
+# 11. no silent truncation + challenge recovery
+BIG = "https://example.org/big.html"
+c = setup(); H.WEB[BIG] = H.page("word " * 2000)  # extracted > 6000 chars
+H.expect_err(c, H.A, c.register_manuscript, "Big", BIG, "v1",
+             H.bound_hash(H.WEB[BIG]), RUBRIC, "x", code="TEXT_TOO_LONG")
+assert json.loads(H.call(c, H.OUT, c.get_overview))["n_manuscripts"] == "0"
+register(c); H.call(c, H.B, c.commit_coi, 1, COI)
+H.expect_err(c, H.B, c.submit_review, 1, BIG, H.bound_hash(H.WEB[BIG]),
+             COI_TEXT, code="TEXT_TOO_LONG")
+H.call(c, H.B, c.submit_review, 1, R_URL, H.bound_hash(H.WEB[R_URL]), COI_TEXT)
+jury("GROUNDED", "ALL_CLAIMS_GROUNDED")
+out = H.call(c, H.OUT, c.assess_review, 1)  # outsider triggers recovery
+assert out.startswith("GROUNDED"), out
+H.expect_err(c, H.C, c.challenge_review, 1, BIG, H.bound_hash(H.WEB[BIG]),
+             "big counter", code="TEXT_TOO_LONG")
+H.call(c, H.C, c.challenge_review, 1, X_URL, H.bound_hash(H.WEB[X_URL]), "weak")
+H.expect_err(c, H.OUT, c.expire_challenge, 1, code="CHALLENGE_ACTIVE")
+del H.WEB[X_URL]  # counter-evidence source dies: resolve cannot proceed
+H.expect_err(c, H.OUT, c.resolve_challenge, 1, code="FETCH_FAILED")
+H.set_time(H.now_unix() + 121)  # one full window from filing (120s twin)
+out = H.call(c, H.OUT, c.expire_challenge, 1)
+assert out.startswith("CHALLENGE_LAPSED"), out
+r = json.loads(H.call(c, H.OUT, c.get_review, 1))
+assert r["status"] == "GROUNDED_PENDING_CHALLENGE"
+assert r["challenge_verdict"] == "LAPSED:UNRESOLVED"
+out = H.call(c, H.B, c.finalize_credit, 1)
+assert out.startswith("CREDITED"), out
+assert H.call(c, H.OUT, c.get_credits, H.B) == "1"
+H.expect_err(c, H.OUT, c.expire_challenge, 1, code="BAD_STATE")
+ok("TEXT_TOO_LONG fail-closed at bind; dead-evidence challenge lapses, credit recovers")
+
+print(f"\n{len(PASS)}/11 offline groups passed")

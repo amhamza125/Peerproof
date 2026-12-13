@@ -1,4 +1,4 @@
-# v1.1.0
+# v1.2.0
 # { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
 import genlayer as gl
 from genlayer.storage import TreeMap
@@ -37,7 +37,7 @@ jl = json.loads
 #   twin:       PeerProof(120, 600)          (fast-clock proof deployment)
 PROD_CHALLENGE_WINDOW = 1209600
 BODY_MAX = 200000
-PROMPT_TEXT_LEN = 6000
+PROMPT_TEXT_LEN = 6000  # hard bound: longer bound texts are refused, never truncated
 MAX_URL_LEN = 512
 _REASONS = {
   "GROUNDED": ["ALL_CLAIMS_GROUNDED"],
@@ -295,6 +295,7 @@ class PeerProof(gl.contract.Contract):
     if body is None: return "FETCH_FAILED"
     text = _extract_text(body)
     if _sha(text.encode("utf-8")) != bound_hash: return "EVIDENCE_MISMATCH"
+    if len(text) > PROMPT_TEXT_LEN: return "TEXT_TOO_LONG"
     return text
   def _mint_credit(self, k, d, now):
     who = d["reviewer"]
@@ -320,9 +321,10 @@ class PeerProof(gl.contract.Contract):
     url, bound = manuscript_url, manuscript_hash
     def fn():
       got = self._fetch_bound(url, bound)
-      return got if got in ("FETCH_FAILED", "EVIDENCE_MISMATCH") else "BOUND_OK"
+      return got if got in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG") else "BOUND_OK"
     agreed = str(gl.eq_principle.strict_eq(fn))
     if agreed == "FETCH_FAILED": raise _UE("FETCH_FAILED")
+    if agreed == "TEXT_TOO_LONG": raise _UE("TEXT_TOO_LONG")
     if agreed != "BOUND_OK": raise _UE("EVIDENCE_MISMATCH")
     now = self._now()
     mid = int(self.next_mid)
@@ -382,9 +384,10 @@ class PeerProof(gl.contract.Contract):
     url, bound = review_url, review_hash
     def fn():
       got = self._fetch_bound(url, bound)
-      return got if got in ("FETCH_FAILED", "EVIDENCE_MISMATCH") else "BOUND_OK"
+      return got if got in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG") else "BOUND_OK"
     agreed = str(gl.eq_principle.strict_eq(fn))
     if agreed == "FETCH_FAILED": raise _UE("FETCH_FAILED")
+    if agreed == "TEXT_TOO_LONG": raise _UE("TEXT_TOO_LONG")
     if agreed != "BOUND_OK": raise _UE("EVIDENCE_MISMATCH")
     now = self._now()
     rid = int(self.next_rid)
@@ -403,7 +406,7 @@ class PeerProof(gl.contract.Contract):
          "injection_flag": "", "evidence_refs": [],
          "credit": "0", "assessed_at": "", "challenge_deadline": "",
          "challenger": "", "counter_url": "", "counter_hash": "",
-         "challenge_grounds": "", "challenge_verdict": "",
+         "challenge_grounds": "", "challenged_at": "", "challenge_verdict": "",
          "challenge_injection_flag": "", "challenge_evidence_refs": [],
          "created_at": str(now), "updated_at": str(now)}
     self.reviews[k] = jd(d)
@@ -438,8 +441,8 @@ class PeerProof(gl.contract.Contract):
       "--- COMMITTED RUBRIC (contract fact) ---\n" + m["rubric"]
       + "\nmanuscript_version: " + m["version"],
       _marked("REVEALED COI DISCLOSURE (data)", d["coi_text"]),
-      _marked("MANUSCRIPT TEXT (data)", manuscript_text[:PROMPT_TEXT_LEN]),
-      _marked("REVIEW TEXT (data)", review_text[:PROMPT_TEXT_LEN]),
+      _marked("MANUSCRIPT TEXT (data)", manuscript_text),
+      _marked("REVIEW TEXT (data)", review_text),
       "verdict: GROUNDED (all material claims supported) | PARTIAL (some "
       "supported, some unsupported) | REJECTED (mainly unsupported, "
       "fabricated, or mismatched). reason_code: ALL_CLAIMS_GROUNDED (only "
@@ -453,13 +456,14 @@ class PeerProof(gl.contract.Contract):
     self._novalue()
     k, d = self._load_r(review_id)
     mk, m = self._load_m(d["manuscript_id"])
-    if self._sender() not in (d["reviewer"], m["author"]): raise _UE("NOT_PARTY")
+    # Anyone may trigger assessment: consensus decides, and a party going
+    # inactive must not strand a submitted review forever.
     if d["status"] != "SUBMITTED": raise _UE("BAD_STATE")
     def fn():
       mt = self._fetch_bound(m["manuscript_url"], m["manuscript_hash"])
-      if mt in ("FETCH_FAILED", "EVIDENCE_MISMATCH"): return mt
+      if mt in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG"): return mt
       rt = self._fetch_bound(d["review_url"], d["review_hash"])
-      if rt in ("FETCH_FAILED", "EVIDENCE_MISMATCH"): return rt
+      if rt in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG"): return rt
       res = gl.nondet.exec_prompt(
         self._assess_prompt(m, d, mt, rt), response_format="json")
       v = _vnorm(_parse_raw(res), _REASONS,
@@ -469,6 +473,7 @@ class PeerProof(gl.contract.Contract):
     agreed = str(gl.eq_principle.strict_eq(fn))
     if agreed == "JURY_MALFORMED": raise _UE("JURY_MALFORMED")
     if agreed == "FETCH_FAILED": raise _UE("FETCH_FAILED")
+    if agreed == "TEXT_TOO_LONG": raise _UE("TEXT_TOO_LONG")
     if agreed == "EVIDENCE_MISMATCH": raise _UE("EVIDENCE_MISMATCH")
     v = _vnorm(jl(agreed), _REASONS,
                [m["manuscript_hash"], m["rubric_hash"],
@@ -512,15 +517,17 @@ class PeerProof(gl.contract.Contract):
     url, bound = counter_url, counter_hash
     def fn():
       got = self._fetch_bound(url, bound)
-      return got if got in ("FETCH_FAILED", "EVIDENCE_MISMATCH") else "BOUND_OK"
+      return got if got in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG") else "BOUND_OK"
     agreed = str(gl.eq_principle.strict_eq(fn))
     if agreed == "FETCH_FAILED": raise _UE("FETCH_FAILED")
+    if agreed == "TEXT_TOO_LONG": raise _UE("TEXT_TOO_LONG")
     if agreed != "BOUND_OK": raise _UE("EVIDENCE_MISMATCH")
     d["status"] = "CHALLENGED"
     d["challenger"] = self._sender()
     d["counter_url"] = counter_url
     d["counter_hash"] = counter_hash
     d["challenge_grounds"] = grounds
+    d["challenged_at"] = str(now)
     d["updated_at"] = str(now)
     self.reviews[k] = jd(d)
     self.n_challenged += 1
@@ -540,9 +547,9 @@ class PeerProof(gl.contract.Contract):
       + "\nchallenge_grounds (challenger claim, data): "
       + d["challenge_grounds"].replace(_DM, " "),
       _marked("REVEALED COI DISCLOSURE (data)", d["coi_text"]),
-      _marked("MANUSCRIPT TEXT (data)", manuscript_text[:PROMPT_TEXT_LEN]),
-      _marked("REVIEW TEXT (data)", review_text[:PROMPT_TEXT_LEN]),
-      _marked("COUNTER-EVIDENCE TEXT (data)", counter_text[:PROMPT_TEXT_LEN]),
+      _marked("MANUSCRIPT TEXT (data)", manuscript_text),
+      _marked("REVIEW TEXT (data)", review_text),
+      _marked("COUNTER-EVIDENCE TEXT (data)", counter_text),
       "verdict: UPHELD (counter-evidence does not prove ungrounding or "
       "conflict) | REVOKED (it proves one). reason_code: "
       "COUNTER_EVIDENCE_INSUFFICIENT (only UPHELD) | UNGROUNDED_PROVEN or "
@@ -554,16 +561,15 @@ class PeerProof(gl.contract.Contract):
     self._novalue()
     k, d = self._load_r(review_id)
     mk, m = self._load_m(d["manuscript_id"])
-    if self._sender() not in (d["reviewer"], m["author"], d["challenger"]):
-      raise _UE("NOT_PARTY")
+    # Anyone may trigger resolution for the same recovery reason.
     if d["status"] != "CHALLENGED": raise _UE("BAD_STATE")
     def fn():
       mt = self._fetch_bound(m["manuscript_url"], m["manuscript_hash"])
-      if mt in ("FETCH_FAILED", "EVIDENCE_MISMATCH"): return mt
+      if mt in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG"): return mt
       rt = self._fetch_bound(d["review_url"], d["review_hash"])
-      if rt in ("FETCH_FAILED", "EVIDENCE_MISMATCH"): return rt
+      if rt in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG"): return rt
       ct = self._fetch_bound(d["counter_url"], d["counter_hash"])
-      if ct in ("FETCH_FAILED", "EVIDENCE_MISMATCH"): return ct
+      if ct in ("FETCH_FAILED", "EVIDENCE_MISMATCH", "TEXT_TOO_LONG"): return ct
       res = gl.nondet.exec_prompt(
         self._challenge_prompt(m, d, mt, rt, ct), response_format="json")
       v = _vnorm(_parse_raw(res), _CHALLENGE_REASONS,
@@ -573,6 +579,7 @@ class PeerProof(gl.contract.Contract):
     agreed = str(gl.eq_principle.strict_eq(fn))
     if agreed == "JURY_MALFORMED": raise _UE("JURY_MALFORMED")
     if agreed == "FETCH_FAILED": raise _UE("FETCH_FAILED")
+    if agreed == "TEXT_TOO_LONG": raise _UE("TEXT_TOO_LONG")
     if agreed == "EVIDENCE_MISMATCH": raise _UE("EVIDENCE_MISMATCH")
     v = _vnorm(jl(agreed), _CHALLENGE_REASONS,
                [m["manuscript_hash"], m["rubric_hash"], d["review_hash"],
@@ -591,6 +598,26 @@ class PeerProof(gl.contract.Contract):
       return "REVOKED: review #" + k + " " + v["reason_code"]
     self._mint_credit(k, d, now)
     return "UPHELD_CREDITED: review #" + k + " " + v["reason_code"]
+  @gl.public.write
+  def expire_challenge(self, review_id: bigint) -> str:
+    # Recovery: a challenge nobody resolves (evidence source gone, jury
+    # repeatedly malformed, parties inactive) must not lock the credit
+    # forever. After one full challenge window from filing, anyone may
+    # lapse it; the review returns to GROUNDED_PENDING_CHALLENGE with its
+    # original deadline, so finalize_credit can then mint. A resolved
+    # challenge is terminal and cannot be lapsed.
+    self._novalue()
+    k, d = self._load_r(review_id)
+    if d["status"] != "CHALLENGED": raise _UE("BAD_STATE")
+    now = self._now()
+    filed = int(d.get("challenged_at") or d["challenge_deadline"])
+    if now <= filed + int(self.challenge_window):
+      raise _UE("CHALLENGE_ACTIVE")
+    d["status"] = "GROUNDED_PENDING_CHALLENGE"
+    d["challenge_verdict"] = "LAPSED:UNRESOLVED"
+    d["updated_at"] = str(now)
+    self.reviews[k] = jd(d)
+    return "CHALLENGE_LAPSED: review #" + k
   @gl.public.write
   def finalize_credit(self, review_id: bigint) -> str:
     # Credit mints only for GROUNDED + unflagged: the full challenge window

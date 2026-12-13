@@ -49,8 +49,8 @@ No funds are held and there is no payout surface.
 
 ## Deployments (GenLayer Studio, chain 61999)
 
-- Production (14-day challenge window, 30-day COI TTL): `0x18cdDd6E190f0F863601653A1E94F3277441ED35`
-- Twin (120-second challenge window, 600-second COI TTL, proof deployment): `0x45d67095042744A0279b15746aA594092700c85b`
+- Production (14-day challenge window, 30-day COI TTL): `0x4BF1de54a250DC9ddc5f5558D38bE3651EC357C3`
+- Twin (120-second challenge window, 600-second COI TTL, proof deployment): `0xb915B8584Aef75038a2938BC7f38bF31BF9CC124`
 - dApp: https://peerproof-cyan.vercel.app
 
 Constructor: `PeerProof(challenge_window_seconds, coi_ttl_seconds)` —
@@ -58,11 +58,11 @@ production `(1209600, 2592000)`, twin `(120, 600)`.
 
 ## Tests
 
-Offline negative + lifecycle suite (10 groups: hash binding, COI
+Offline negative + lifecycle suite (11 groups: hash binding, COI
 commit-reveal and expiry, self-review, duplicate and replayed review, jury
 malformed, injection flag, rubric/COI mismatch, redirect final-host,
 challenge freeze, upheld/revoked paths, partial/rejected zero credit,
-source-swap fail-closed):
+source-swap fail-closed, text-length fail-closed, challenge lapse recovery):
 
 ```bash
 python3 tests/test_offline.py
@@ -80,6 +80,14 @@ review text cannot be replayed across wallets, and any grounded review can
 be publicly challenged and revoked by consensus. Treat a credit as evidence
 that a grounded review survived public challenge, not as proof of a unique
 human reviewer.
+
+**Text length.** Bound manuscript, review and counter-evidence texts are
+capped at 6,000 extracted characters. Anything longer is refused at
+binding with `TEXT_TOO_LONG` and no state change — the jury never judges a
+silently truncated text. Anyone may trigger assessment or challenge
+resolution, and a challenge left unresolved for one full challenge window
+can be lapsed by anyone (`expire_challenge`), so a dead counter-evidence
+source cannot lock a credit forever.
 
 **Source death.** Manuscript, review and counter-evidence texts live at
 public URLs bound by SHA-256. If a source dies or changes, assessment and

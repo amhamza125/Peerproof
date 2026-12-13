@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { createClient } from "genlayer-js";
 import { studionet } from "genlayer-js/chains";
 
-const CONTRACT = "0x18cdDd6E190f0F863601653A1E94F3277441ED35";
+const CONTRACT = "0x4BF1de54a250DC9ddc5f5558D38bE3651EC357C3";
 const RPC = "https://studio.genlayer.com/api";
 const EXPLORER = "https://explorer-studio.genlayer.com";
 const readClient = () => createClient({ chain: studionet, endpoint: RPC });
